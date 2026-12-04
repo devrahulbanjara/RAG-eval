@@ -1,6 +1,6 @@
-# RAG Eval Project
+# RAG Pipeline Evals
 
-[![tests](https://github.com/devrahulbanjara/RAG-eval/actions/workflows/tests.yml/badge.svg)](https://github.com/devrahulbanjara/RAG-eval/actions/workflows/tests.yml)
+[![tests](https://github.com/devrahulbanjara/rag-pipeline-evals/actions/workflows/tests.yml/badge.svg)](https://github.com/devrahulbanjara/rag-pipeline-evals/actions/workflows/tests.yml)
 
 A simple RAG application built on insurance policy documents, so that it can be
 evaluated. The goal is not to improve the RAG's performance. The goal is to catch
