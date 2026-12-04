@@ -1,5 +1,7 @@
 # RAG Eval Project
 
+[![tests](https://github.com/devrahulbanjara/RAG-eval/actions/workflows/tests.yml/badge.svg)](https://github.com/devrahulbanjara/RAG-eval/actions/workflows/tests.yml)
+
 A simple RAG application built on insurance policy documents, so that it can be
 evaluated. The goal is not to improve the RAG's performance. The goal is to catch
 it confidently giving a wrong answer — hallucinating, or leaving something out —
@@ -11,6 +13,31 @@ the system actually performs, and whether a small change to the RAG logic causes
 any metric to drift — a regression.
 
 ![RAG eval suite: component, pipeline and application level evals](docs/tree.png)
+
+## Architecture
+
+```
+data/processed/*.md ── src/index_to_pinecone.py ──► Pinecone index (namespace bge-small-480tok)
+  (7 policy wordings)    markdown header split,         384-dim BAAI/bge-small-en-v1.5
+                         then 480-token chunks           vectors, cosine
+
+query ──► retrieve()  ──────────────────────► generate_response_from_context() ──► answer
+          src/generate_response.py              src/llm.py
+          bge query embedding + Pinecone        gpt-4o-mini, temperature 0,
+          top 5 chunks, labelled [source]       answers only from the excerpts
+```
+
+The evals in `evals/` call the same two functions. The judge is DeepEval with `gpt-4o-mini` at temperature 0 (`evals/common.py`).
+
+| Eval | Retriever | Generator context | Golden set | Log |
+|---|---|---|---|---|
+| `contextual_precision_eval`, `contextual_recall_eval` | real | not run | `retriever_goldens.json` (ideal answer) | `evals/results/` |
+| `faithfulness_eval`, `answer_relevancy_eval` | not run | golden context | `faithfulness_goldens.json` (ideal context) | `evals/results/` |
+| `pipeline_eval` | real | retrieved chunks | `retriever_goldens.json` | `evals/results/pipeline/` |
+| `correctness_completeness_eval` | real | retrieved chunks | `retriever_goldens.json` (ideal answer) | `evals/results/pipeline/` |
+| `latency` | real | retrieved chunks | `retriever_goldens.json` | `evals/results/latency.jsonl` |
+
+Both golden sets hold the same 20 queries in the same order, so a component score and a pipeline score are always measured on the same questions. Each ideal context is quoted word for word from its policy document. The unit tests check both.
 
 ## Metrics
 
@@ -56,7 +83,7 @@ Every run is appended to `evals/results/`, so a change to the RAG logic can be c
 Run any of them from the project root with `uv run python -m evals.<eval>`.
 
 - **Component:** the generator does well on its own, with Faithfulness at 0.831 and Answer Relevance at 0.933 when it is given the golden context. The retriever finds most of what is needed, with Contextual Recall at 0.890, but ranks it less well, with Contextual Precision at 0.725.
-- **Pipeline:** with the retriever's chunks instead of the golden context, Faithfulness drops to 0.724 and Answer Relevance to 0.642, so most of the loss comes from retrieval. Contextual Relevancy is 0.289, which means most of what the retriever returns is noise.
+- **Pipeline:** with the retriever's chunks instead of the golden context, Faithfulness drops to 0.724 and Answer Relevance to 0.642, so most of the loss comes from retrieval. The component Faithfulness average is over the 18 queries the judge scored, and the pipeline one is over all 20. Contextual Relevancy is 0.289, which means most of what the retriever returns is noise.
 - **Application:** end to end, 12 of 20 answers fail Correctness and 14 of 20 fail Completeness. Many of the failures are on the NFIP flood forms and the HDFC ERGO waiting periods.
 
 ### Application level: Operations
@@ -77,6 +104,47 @@ Run it with `uv run python -m evals.latency`, add `--runs 5` to repeat every que
 Every run is appended to `evals/results/latency.jsonl`.
 
 The retriever takes about twice as long as the generator because `get_pinecone_index` creates a new Pinecone client, checks the index exists and looks up its host on every query, before the search itself.
+
+## Running it
+
+**Prerequisites:** Python 3.14+, [`uv`](https://docs.astral.sh/uv/), and for the full eval an OpenAI API key and a Pinecone API key. LangSmith tracing is optional.
+
+```bash
+uv sync
+cp .env.example .env   # set PINECONE_API_KEY and OPENAI_API_KEY; set LANGSMITH_TRACING=false if you have no LangSmith key
+```
+
+```bash
+# 1. Chunk, embed and upload the policy documents (once). Creates the index if it does not exist.
+uv run python -m src.index_to_pinecone
+
+# 2. Ask the knee replacement question and print the retrieved chunks and the answer
+uv run python -m src.generate_response
+
+# 3. Run the evals. Each one calls gpt-4o-mini for the answers and as the judge.
+uv run python -m evals.contextual_precision_eval
+uv run python -m evals.contextual_recall_eval
+uv run python -m evals.faithfulness_eval
+uv run python -m evals.answer_relevancy_eval
+uv run python -m evals.pipeline_eval
+uv run python -m evals.correctness_completeness_eval
+uv run python -m evals.latency
+```
+
+Every run appends one line per metric to `evals/results/`, with the timestamp, the commit (marked `-dirty` if the code had uncommitted changes), the judge model, the threshold, the pass and error counts and the failed queries. A query the judge could not score, for example because of a timeout or a rate limit, is counted as errored. It is left out of the pass rate and the average, and the run is reported as partial.
+
+## Tests
+
+The unit tests run offline. Pinecone, the embedding model, the generator and the judge are replaced by fakes, so they need no API key and cost nothing.
+
+```bash
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
+
+They cover how `log_run` counts passed, failed and errored queries and what it writes, the commit and dirty flag, the latency percentiles, the retriever and generator calls, which context each eval gives the generator and which metrics, threshold and judge it uses, and the golden sets. They do not check the scores themselves. Those need the full eval above.
+
+GitHub Actions runs the same lint and tests on every push and pull request ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)). Dependencies are locked in `uv.lock`, and CI installs them with `uv sync --locked`.
 
 ## Why insurance domain ?
 

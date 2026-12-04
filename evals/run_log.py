@@ -5,14 +5,22 @@ from pathlib import Path
 
 NEPAL_TIME = timezone(timedelta(hours=5, minutes=45), "NPT")
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RUN_LOG_DIR = Path(__file__).resolve().parent / "results"
 PIPELINE_RUN_LOG_DIR = RUN_LOG_DIR / "pipeline"
 
 MAX_ERROR_LENGTH = 200
 
 
-def current_commit() -> str | None:
+def current_commit(repo: Path = PROJECT_ROOT) -> str | None:
     """Return the short commit hash of HEAD.
+
+    Changes under ``evals/results/`` do not count as dirty, because every eval
+    run appends to those logs itself. Otherwise the second eval of a session
+    would always be logged as ``-dirty``, even with no change to the code.
+
+    Args:
+        repo: Root of the git repository.
 
     Returns:
         The short hash, suffixed with ``-dirty`` if the working tree has
@@ -20,13 +28,22 @@ def current_commit() -> str | None:
     """
     try:
         commit = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
             capture_output=True,
             text=True,
             check=True,
         ).stdout.strip()
         dirty = subprocess.run(
-            ["git", "status", "--porcelain"],
+            [
+                "git",
+                "-C",
+                str(repo),
+                "status",
+                "--porcelain",
+                "--",
+                ".",
+                ":(exclude)evals/results",
+            ],
             capture_output=True,
             text=True,
             check=True,
